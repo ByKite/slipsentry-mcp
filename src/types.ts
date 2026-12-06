@@ -53,6 +53,7 @@ export interface ApiProof {
   latencyMs: number;
   cached: boolean;
   staleFallback?: boolean;
+  ageMs?: number;
   fetchedAt: string;
 }
 
@@ -62,6 +63,7 @@ export interface TradeAuditResult {
   summaryLine: string;
   reasonCodes: string[];
   maxSafeOrderUsd: number;
+  maxSafeOrderIsEstimate?: boolean;
   counts: { pass: number; warn: number; block: number };
   token: {
     mint: string;
@@ -70,6 +72,8 @@ export interface TradeAuditResult {
     priceUsd: number | null;
     priceChange24hPct: number | null;
     gtScore: number | null;
+    gtVerified?: boolean;
+    honeypotStatus?: 'flagged' | 'clean' | 'unknown';
     holderCount: number | null;
     top10HolderPct: number | null;
     tokenStandard: string;

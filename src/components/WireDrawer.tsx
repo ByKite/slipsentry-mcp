@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { CheckCircle2, Copy, ShieldCheck, Terminal, X } from 'lucide-react';
+import { CheckCircle2, Copy, ShieldAlert, ShieldCheck, Terminal, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { AuditApiResponse } from '../types';
 
@@ -11,9 +11,27 @@ interface WireDrawerProps {
   mcpEndpoint: string;
 }
 
+interface VerifyState {
+  receiptId: string;
+  valid: boolean;
+  authorizedToSign: boolean;
+  verdict?: string;
+  reason: string;
+  authorizationReason?: string;
+}
+
 export function WireDrawer({ open, onOpenChange, data, mcpEndpoint }: WireDrawerProps) {
-  const [verifyResult, setVerifyResult] = useState<{ valid: boolean; reason: string } | null>(null);
+  const [verifyResult, setVerifyResult] = useState<VerifyState | null>(null);
   const [verifying, setVerifying] = useState(false);
+
+  const currentReceiptId = data?.audit.receipt.payload.receiptId || null;
+  const latestReceiptIdRef = useRef<string | null>(currentReceiptId);
+
+  useEffect(() => {
+    latestReceiptIdRef.current = currentReceiptId;
+    setVerifyResult(null);
+    setVerifying(false);
+  }, [currentReceiptId]);
 
   const claudeConfig = JSON.stringify(
     {
@@ -34,6 +52,7 @@ export function WireDrawer({ open, onOpenChange, data, mcpEndpoint }: WireDrawer
 
   const curlSnippet = `curl -sS -X POST ${mcpEndpoint} \\
   -H 'Content-Type: application/json' \\
+  -H 'Accept: application/json, text/event-stream' \\
   -d '${JSON.stringify(
     data?.mcpWire.request || {
       jsonrpc: '2.0',
@@ -60,6 +79,7 @@ export function WireDrawer({ open, onOpenChange, data, mcpEndpoint }: WireDrawer
 
   async function handleVerifyReceipt() {
     if (!data?.audit.receipt) return;
+    const targetReceiptId = data.audit.receipt.payload.receiptId;
     setVerifying(true);
     try {
       const res = await fetch('/api/verify-receipt', {
@@ -68,18 +88,38 @@ export function WireDrawer({ open, onOpenChange, data, mcpEndpoint }: WireDrawer
         body: JSON.stringify({ receipt: data.audit.receipt }),
       });
       const json = await res.json();
-      setVerifyResult({ valid: Boolean(json.valid), reason: String(json.reason || 'UNKNOWN') });
-      if (json.valid) {
-        toast.success('HMAC-SHA256 receipt verified');
+      if (latestReceiptIdRef.current !== targetReceiptId) return;
+      const nextState: VerifyState = {
+        receiptId: targetReceiptId,
+        valid: Boolean(json.valid),
+        authorizedToSign: Boolean(json.authorizedToSign),
+        verdict: json.verdict ? String(json.verdict) : data.audit.verdict,
+        reason: String(json.reason || 'UNKNOWN'),
+        authorizationReason: json.authorizationReason ? String(json.authorizationReason) : undefined,
+      };
+      setVerifyResult(nextState);
+      if (nextState.valid && nextState.authorizedToSign) {
+        toast.success('HMAC-SHA256 verified · ALLOW authorized to sign');
+      } else if (nextState.valid) {
+        toast.info(`HMAC signature valid for ${nextState.verdict} receipt (do not sign)`);
       } else {
-        toast.error(`Receipt verification failed: ${json.reason}`);
+        toast.error(`Receipt verification failed: ${nextState.reason}`);
       }
     } catch {
-      toast.error('Verification request failed');
+      if (latestReceiptIdRef.current === targetReceiptId) {
+        toast.error('Verification request failed');
+      }
     } finally {
-      setVerifying(false);
+      if (latestReceiptIdRef.current === targetReceiptId) {
+        setVerifying(false);
+      }
     }
   }
+
+  const activeVerify =
+    verifyResult && currentReceiptId && verifyResult.receiptId === currentReceiptId
+      ? verifyResult
+      : null;
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -125,18 +165,34 @@ export function WireDrawer({ open, onOpenChange, data, mcpEndpoint }: WireDrawer
                   </button>
                 </div>
                 <div className="mt-2 font-mono-num text-[11px] text-[#52525b]">
-                  <div>ID: {data.audit.receipt.payload.receiptId} · Expires: {data.audit.receipt.payload.expiresAt}</div>
+                  <div>
+                    Verdict: {data.audit.verdict} · canSign: {String(data.audit.canSign)} · PolicyHash:{' '}
+                    {data.audit.receipt.payload.policyHash}
+                  </div>
+                  <div className="mt-0.5">
+                    ID: {data.audit.receipt.payload.receiptId} · Expires: {data.audit.receipt.payload.expiresAt}
+                  </div>
                   <div className="mt-0.5 truncate">Sig: {data.audit.receipt.signature}</div>
                 </div>
-                {verifyResult && (
+                {activeVerify && (
                   <div
                     className={`mt-2 inline-flex items-center gap-1.5 font-mono-num text-[11px] font-medium ${
-                      verifyResult.valid ? 'text-[#15803d]' : 'text-[#b91c1c]'
+                      activeVerify.valid && activeVerify.authorizedToSign
+                        ? 'text-[#15803d]'
+                        : 'text-[#b91c1c]'
                     }`}
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {activeVerify.valid && activeVerify.authorizedToSign ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                    )}
                     <span>
-                      {verifyResult.valid ? 'VERIFIED (valid HMAC & within 5m TTL)' : `REJECTED (${verifyResult.reason})`}
+                      {activeVerify.valid && activeVerify.authorizedToSign
+                        ? 'VERIFIED · ALLOW (valid HMAC & 5m TTL · authorized to sign)'
+                        : activeVerify.valid
+                          ? `HMAC VALID · ${activeVerify.verdict} (authentic receipt — DO NOT SIGN)`
+                          : `REJECTED (${activeVerify.reason})`}
                     </span>
                   </div>
                 )}

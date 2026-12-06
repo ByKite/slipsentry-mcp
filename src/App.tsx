@@ -96,6 +96,9 @@ export function App() {
       const ctrl = new AbortController();
       abortRef.current = ctrl;
 
+      setResult(null);
+      setWireOpen(false);
+      setProofOpen(false);
       setLoading(true);
       setErrorMsg(null);
       try {
@@ -115,6 +118,7 @@ export function App() {
         setResult(json);
       } catch (err) {
         if (ctrl.signal.aborted || reqId !== reqRef.current) return;
+        setResult(null);
         setErrorMsg(err instanceof Error ? err.message : 'Unable to complete pre-sign audit');
       } finally {
         if (reqId === reqRef.current) setLoading(false);
@@ -145,8 +149,8 @@ export function App() {
   function handleFormSubmit(e: React.FormEvent) {
     e.preventDefault();
     const num = Number(amountInput);
-    if (!Number.isFinite(num) || num <= 0) {
-      toast.error('Enter a positive USD order size');
+    if (!Number.isFinite(num) || num < 1 || num > 10_000_000) {
+      toast.error('Enter a USDC order size between $1 and $10,000,000');
       return;
     }
     setActivePresetId('custom');
@@ -398,10 +402,19 @@ export function App() {
 
               <div className="sm:pl-5">
                 <div className="text-[11px] font-semibold tracking-[0.03em] text-[#71717a] uppercase">
-                  Max Safe Order · Receipt
+                  Est. Max Safe Order · Receipt
                 </div>
                 <div className="mt-1 font-mono-num text-[20px] font-semibold tracking-[-0.02em] text-[#09090b]">
-                  {audit.maxSafeOrderUsd > 0 ? fmtUsd(audit.maxSafeOrderUsd) : '$0 (Blocked)'}
+                  {audit.maxSafeOrderUsd > 0 ? (
+                    <>
+                      {fmtUsd(audit.maxSafeOrderUsd)}{' '}
+                      {audit.verdict !== 'ALLOW' && (
+                        <span className="text-[11.5px] font-normal text-[#71717a]">est. · re-audit</span>
+                      )}
+                    </>
+                  ) : (
+                    '$0 (Blocked)'
+                  )}
                 </div>
                 <div className="mt-0.5 flex items-center justify-between gap-2 text-[12px] text-[#71717a]">
                   <span className="inline-flex items-center gap-1 font-mono-num">
@@ -438,6 +451,12 @@ export function App() {
                   <tr>
                     <td colSpan={5} className="py-16 text-center text-[#71717a]">
                       Executing MCP audit_solana_trade against CoinGecko, Solana Mainnet RPC, and Jupiter…
+                    </td>
+                  </tr>
+                ) : !audit ? (
+                  <tr>
+                    <td colSpan={5} className="py-12 text-center text-[#71717a]">
+                      No active audit verdict. Adjust mint or USDC size above and click Run MCP Audit.
                     </td>
                   </tr>
                 ) : (
@@ -492,8 +511,8 @@ export function App() {
             >
               Data by CoinGecko API
             </a>
-            <a href="/mcp" className="font-mono-num hover:text-[#09090b]">
-              /mcp
+            <a href="/api/mcp-info" className="font-mono-num hover:text-[#09090b]">
+              /api/mcp-info
             </a>
             <a href="/api/health" className="font-mono-num hover:text-[#09090b]">
               /api/health

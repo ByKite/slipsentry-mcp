@@ -2,18 +2,20 @@
 
 Deterministic pre-sign trade firewall for autonomous Solana AI agents.
 
-Live console & Streamable HTTP MCP endpoint: **[https://slipsentry.thecode.blog](https://slipsentry.thecode.blog)** (`POST /mcp`)
+Live console: [https://slipsentry.thecode.blog](https://slipsentry.thecode.blog)
+Streamable HTTP MCP endpoint: `POST https://slipsentry.thecode.blog/mcp` (JSON discovery: `GET /api/mcp-info`)
 
 ## What it solves
 
-Autonomous Solana trading agents decide on swaps without a human reading charts. Before a bot signs a swap transaction, it needs hard numeric checks: Is the token mint or freeze authority still active on Solana? Is the order too big for the deepest DEX pool? Does live Jupiter routing create unacceptable price impact? Are top-10 wallets holding most of the supply?
+Autonomous Solana trading bots prepare swaps without a human watching pool depth or token metadata. Before a wallet daemon signs a swap transaction, it needs numeric answers: are the mint and freeze authorities revoked on Solana mainnet? Does the order exceed a safe share of the deepest DEX pool? Does live Jupiter routing create excessive price impact? Do the top 10 wallets control too much of the supply?
 
-SlipSentry MCP runs a 6-rule deterministic pre-sign guardrail over **CoinGecko On-Chain API**, **Solana Mainnet RPC**, and **Jupiter Swap v1 Quote**. It returns a machine-readable `ALLOW`, `WARN`, or `BLOCK` verdict, a calculated `maxSafeOrderUsd`, and an **HMAC-SHA256 signed receipt** (5-minute TTL) that a signing daemon can verify before submitting a transaction.
+SlipSentry MCP evaluates 6 deterministic rules using CoinGecko On-Chain API, Solana Mainnet RPC, and Jupiter Swap v1 Quote. Every call returns a machine-readable `ALLOW`, `WARN`, or `BLOCK` verdict, a boolean `canSign`, an estimated `maxSafeOrderUsd` (reduced orders must be re-audited before signing), and an HMAC-SHA256 signed receipt with a 5-minute TTL.
 
-Agents can connect over three interfaces with zero human interaction:
-1. **Streamable HTTP MCP** (`POST https://slipsentry.thecode.blog/mcp`, JSON-RPC 2.0, protocol `2025-03-26`).
-2. **Local `stdio` MCP Server** (`npm run mcp:stdio` / `node bin/slipsentry-mcp.mjs`) for Claude Desktop, Cursor, or headless orchestrators.
-3. **In-process JavaScript Adapter** (`lib/solanaAgentAdapter.mjs`: `getSlipSentryAgentTools()` and `assertSafeBeforeSign()`) for Solana Agent Kit, OpenAI, or LangChain bots.
+Autonomous agents can connect through three interfaces:
+
+1. Streamable HTTP MCP at `POST https://slipsentry.thecode.blog/mcp` (JSON-RPC 2.0, protocol `2025-03-26`; `GET /mcp` returns `405 Method Not Allowed` with `Allow: POST` because no GET SSE stream is offered, and notification-only batches return empty `202 Accepted`).
+2. Local `stdio` MCP server (`npm run mcp:stdio` or `node bin/slipsentry-mcp.mjs`) for Claude Desktop, Cursor, or headless orchestrators.
+3. In-process JavaScript adapter (`lib/solanaAgentAdapter.mjs`: `getSlipSentryAgentTools()` and `assertSafeBeforeSign()`) for Solana Agent Kit, OpenAI, or LangChain bots.
 
 ## Screenshots
 
@@ -28,33 +30,42 @@ Agents can connect over three interfaces with zero human interaction:
 
 ## How CoinGecko API is used
 
-SlipSentry queries four CoinGecko Solana On-Chain API endpoints from the server (`lib/coingecko.mjs`) with bounded caching, stale fallback, and per-mint refresh cooldowns:
+SlipSentry calls four CoinGecko Solana On-Chain API endpoints from the server (`lib/coingecko.mjs`) with in-flight request deduplication, bounded caching, per-mint refresh cooldowns, and a 10-minute stale fallback ceiling (`STALE_UPSTREAM_DATA` suppresses `ALLOW` if cached fallback data exceeds 10 minutes):
 
-- `GET /onchain/networks/solana/tokens/{mint}/info`: pulls token metadata, holder count, CoinGecko GT composite safety score (`gt_score`), honeypot risk signal, and top-10 holder concentration (`holders.distribution_percentage.top_10`).
-- `GET /onchain/networks/solana/tokens/{mint}/pools?page=1`: aggregates live Solana DEX pools (Raydium, Orca, Meteora, PumpSwap) to compute top-5 pool liquidity depth, deepest single pool reserve, and 24-hour trading volume.
-- `GET /onchain/networks/solana/tokens/{mint}/top_holders`: verifies whale concentration and resolves fallback top-10 share when omitted from token metadata.
-- `GET /onchain/networks/solana/pools/{pool_address}/trades`: inspects recent trade flow on the deepest liquidity pool for provenance and activity diagnostics.
+- `GET /onchain/networks/solana/tokens/{mint}/info`: retrieves token metadata, holder count, CoinGecko GT composite safety score (`gt_score`), `gt_verified`, tri-state `is_honeypot` (`flagged`, `clean`, or `unknown`), and primary top-10 holder concentration (`holders.distribution_percentage.top_10`).
+- `GET /onchain/networks/solana/tokens/{mint}/pools?page=1`: aggregates active Solana DEX pools (Raydium, Orca, Meteora, PumpSwap) to compute top-5 pool liquidity depth, deepest single-pool reserve, and 24-hour volume.
+- `GET /onchain/networks/solana/tokens/{mint}/top_holders`: provides top holder rows and acts as the fallback source for top-10 concentration when `/info` omits `distribution_percentage.top_10`.
+- `GET /onchain/networks/solana/pools/{pool_address}/trades`: reads recent buy and sell flow on the deepest pool for provenance diagnostics (not counted as a pass/block rule).
 
-Without CoinGecko On-Chain API, Solana RPC alone can inspect account authority flags, but it cannot measure cross-DEX liquidity depth, order-to-depth ratio, holder concentration, or GT safety scoring across Solana pools.
+Without CoinGecko On-Chain API, Solana RPC can check account authority flags and Jupiter can quote one swap route, but neither supplies cross-DEX pool liquidity depth, holder concentration, or GT safety scoring.
 
 Data by [CoinGecko API](https://www.coingecko.com/en/api).
 
 ## How Solana is used
 
-SlipSentry reads live Solana Mainnet state and swap execution quotes directly during every audit (`lib/solana.mjs`):
+Every audit queries live Solana Mainnet state and routing (`lib/solana.mjs`):
 
-- **Solana Mainnet RPC `getAccountInfo(mint, { encoding: "jsonParsed" })`** (dual-endpoint failover across `api.mainnet-beta.solana.com` and `solana-rpc.publicnode.com`): inspects the on-chain SPL Token or Token-2022 mint account directly to verify whether `mintAuthority` and `freezeAuthority` are revoked (`null`), reports decimals, total supply, and Token-2022 extensions, and blocks trades when an active authority violates policy.
-- **Jupiter Swap v1 Quote (`https://lite-api.jup.ag/swap/v1/quote`)**: quotes the exact live Solana execution route (`USDC -> target mint` at the requested notional) to obtain real executable price impact in basis points (`priceImpactPct`) and hop-by-hop AMM route labels.
-- **Solana Agent Pre-Sign Middleware (`lib/solanaAgentAdapter.mjs`)**: exposes `assertSafeBeforeSign({ outputMint, amountUsd, policy })` and `getSlipSentryAgentTools()` so autonomous Solana signing agents can enforce hard pre-sign checks and verify HMAC-SHA256 receipts (`verify_policy_receipt`) before signing any transaction.
+- Solana Mainnet RPC `getAccountInfo(mint, { encoding: "jsonParsed" })` (with automatic failover between `api.mainnet-beta.solana.com` and `solana-rpc.publicnode.com`) reads the on-chain SPL Token or Token-2022 mint account to verify that `mintAuthority`, `freezeAuthority`, and Token-2022 `permanentDelegate` are absent.
+- Jupiter Swap v1 Quote (`https://lite-api.jup.ag/swap/v1/quote`) quotes USDC (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`) into the target mint at the exact requested atomic amount to measure live executable price impact in basis points and hop-by-hop AMM route labels. Non-USDC `inputMint` values and out-of-range amounts (`< $1`, `> $10,000,000`, or more than 6 decimals) are rejected instead of clamped.
+- Solana Agent Kit pre-sign middleware (`lib/solanaAgentAdapter.mjs`) exposes `assertSafeBeforeSign({ outputMint, amountUsd, policy })`, which blocks unless `verdict === "ALLOW"` and the HMAC-SHA256 receipt passes signature, TTL, `policyHash`, and trade-intent verification.
 
 ## MCP Tools
 
 | Tool | Purpose |
 | :--- | :--- |
-| `audit_solana_trade` | Full 6-rule pre-sign audit (`outputMint`, `amountUsd`, optional `policy`). Returns `verdict` (`ALLOW` / `WARN` / `BLOCK`), `canSign`, `maxSafeOrderUsd`, per-rule evidence, and an HMAC-SHA256 signed receipt. |
-| `check_token_safety` | Checks on-chain `mintAuthority`/`freezeAuthority` via Solana RPC alongside CoinGecko GT safety score, honeypot flag, and top-10 holder concentration. |
-| `verify_pool_depth_and_impact` | Computes CoinGecko top-5 pool reserves, deepest pool ratio, and live Jupiter Swap v1 price impact for a target USD order size. |
-| `verify_policy_receipt` | Verifies the HMAC-SHA256 signature (using `crypto.timingSafeEqual`) and 5-minute TTL of a receipt produced by `audit_solana_trade`. |
+| `audit_solana_trade` | Runs the 6-rule pre-sign audit (`outputMint`, `amountUsd`, USDC `inputMint`, optional `policy`). Returns `verdict` (`ALLOW` / `WARN` / `BLOCK`), `canSign`, estimated `maxSafeOrderUsd`, per-rule evidence, and an HMAC-SHA256 signed receipt. |
+| `check_token_safety` | Returns Solana RPC `mintAuthority`/`freezeAuthority` status alongside CoinGecko GT safety score, `gtVerified`, tri-state `honeypotStatus`, and top-10 holder concentration. |
+| `verify_pool_depth_and_impact` | Computes CoinGecko top-5 pool reserves, deepest pool ratio, and live Jupiter Swap v1 price impact for a USDC order size. |
+| `verify_policy_receipt` | Verifies the HMAC-SHA256 signature (`crypto.timingSafeEqual`) and 5-minute TTL (`valid`), and returns `authorizedToSign` (`true` only when `verdict === "ALLOW"` and optional `expected` bindings for `policyHash`, `outputMint`, and `amountUsd` match). |
+
+## Receipt verification and signing authorization
+
+Signature validity and signing authorization are separate fields:
+
+- `valid: true` confirms the receipt was signed by SlipSentry and has not expired. A `BLOCK` or `WARN` receipt still returns `valid: true` so audit logs can prove a rejection was authentic.
+- `authorizedToSign: true` is returned only when `valid === true`, `verdict === "ALLOW"`, and every caller-supplied `expected` field (`expectedPolicyHash`, `expectedChain`, `expectedInputMint`, `expectedOutputMint`, `expectedAmountUsd`) matches the receipt payload.
+
+Signing daemons must require both `valid === true` and `authorizedToSign === true`, and verify `policyHash` against their own trusted policy configuration (`getPolicyHash(policy)`).
 
 ## Quickstart for Autonomous Agents
 
@@ -63,6 +74,7 @@ SlipSentry reads live Solana Mainnet state and swap execution quotes directly du
 ```bash
 curl -sS -X POST https://slipsentry.thecode.blog/mcp \
   -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
   -d '{
     "jsonrpc": "2.0",
     "id": 1,
@@ -94,12 +106,12 @@ curl -sS -X POST https://slipsentry.thecode.blog/mcp \
 }
 ```
 
-### 3. Gate a Solana Agent Kit / JS bot before signing
+### 3. Gate a Solana Agent Kit or JavaScript bot before signing
 
 ```js
 import { assertSafeBeforeSign } from './lib/solanaAgentAdapter.mjs';
 
-// Throws SLIPSENTRY_BLOCKED with maxSafeOrderUsd if any hard guardrail fails
+// Throws SLIPSENTRY_BLOCKED if verdict !== 'ALLOW', or SLIPSENTRY_RECEIPT_REJECTED if policyHash/intent verification fails
 const signedReceipt = await assertSafeBeforeSign({
   outputMint: 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm',
   amountUsd: 1000,
@@ -118,13 +130,13 @@ cp .env.example .env
 npm install
 ```
 
-Run the API + Streamable HTTP MCP server (`http://127.0.0.1:8445`):
+Run the API and Streamable HTTP MCP server (`http://127.0.0.1:8445`):
 
 ```bash
 npm run dev:server
 ```
 
-In a second terminal, run the Vite web console (`http://127.0.0.1:5175`, proxies `/api` and `/mcp` to port `8445`):
+In a second terminal, run the Vite console (`http://127.0.0.1:5175`, proxies `/api` and `/mcp` to port `8445`):
 
 ```bash
 npm run dev:web
@@ -143,13 +155,16 @@ npm run check
 npm test
 ```
 
-The test suite verifies mint validation, deterministic policy verdicts, HMAC-SHA256 signing and tamper rejection, Solana Agent Kit adapter behavior, a real `stdio` subprocess JSON-RPC roundtrip, and live HTTP `/mcp` calls against Solana mainnet tokens (`WIF` and `TRUMP`).
+The test suite verifies input validation, deterministic policy verdicts, separation of `valid` and `authorizedToSign`, tri-state `is_honeypot` handling, 10-minute stale cache rejection, unrounded pool-depth comparison, MCP `2025-03-26` HTTP behavior (`GET /mcp -> 405`, notification batch `202`, `Origin` check), a `stdio` subprocess roundtrip (`tools/list` and `tools/call`), `assertSafeBeforeSign`, and live mainnet calls for `WIF` and `TRUMP`.
 
 ## Limitations
 
-- SlipSentry is a pre-sign risk guardrail and receipt issuer. It does not custody private keys, construct swap instructions, or submit transactions on-chain.
-- Top-10 holder percentages and GT safety scores come from CoinGecko's indexed Solana on-chain feeds and reflect upstream refresh intervals.
-- Receipt verification relies on `SLIPSENTRY_SIGNING_SECRET` remaining consistent across server restarts; if unset, the server generates an ephemeral per-process secret (`signingMode: "ephemeral"`).
+- SlipSentry audits trade intent and issues signed receipts. It does not hold private keys, parse or bind raw serialized Solana transaction bytes, or broadcast transactions on-chain. Binding the final serialized transaction message on the signer side is the next production step.
+- Only USDC-denominated buys (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`) are quoted in this release; other `inputMint` addresses return a parameter error.
+- `maxSafeOrderUsd` is an analytical estimate derived from current deepest-pool reserves and single-point quote impact. If an agent reduces its order size, it must run a fresh `audit_solana_trade` call before signing.
+- On Solana SPL tokens, CoinGecko commonly returns `is_honeypot: "unknown"`. SlipSentry keeps all three states (`flagged`, `clean`, `unknown`): unverified tokens with `unknown` status produce `WARN` (`HONEYPOT_UNVERIFIED`), while CoinGecko `gt_verified` tokens pass Rule 6 with on-chain mint and freeze authorities checked separately in Rule 1.
+- Top-10 holder percentages and GT safety scores reflect CoinGecko upstream refresh intervals. Public `/mcp` and `/api/audit` routes enforce per-IP rate limiting, a concurrency cap, and browser `Origin` checks while permitting headless MCP clients with no `Origin` header.
+- Receipt verification requires `SLIPSENTRY_SIGNING_SECRET` to stay consistent across restarts; when unset, the server creates an ephemeral per-process secret (`signingMode: "ephemeral"`).
 
 ## License
 
