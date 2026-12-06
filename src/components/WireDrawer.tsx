@@ -99,7 +99,7 @@ export function WireDrawer({ open, onOpenChange, data, mcpEndpoint }: WireDrawer
       };
       setVerifyResult(nextState);
       if (nextState.valid && nextState.authorizedToSign) {
-        toast.success('HMAC-SHA256 verified · ALLOW authorized to sign');
+        toast.success('HMAC-SHA256 verified · policy verdict ALLOW');
       } else if (nextState.valid) {
         toast.info(`HMAC signature valid for ${nextState.verdict} receipt (do not sign)`);
       } else {
@@ -189,7 +189,7 @@ export function WireDrawer({ open, onOpenChange, data, mcpEndpoint }: WireDrawer
                     )}
                     <span>
                       {activeVerify.valid && activeVerify.authorizedToSign
-                        ? 'VERIFIED · ALLOW (valid HMAC & 5m TTL · authorized to sign)'
+                        ? 'VERIFIED · ALLOW (valid HMAC & 5m TTL · verify expected intent on signer)'
                         : activeVerify.valid
                           ? `HMAC VALID · ${activeVerify.verdict} (authentic receipt — DO NOT SIGN)`
                           : `REJECTED (${activeVerify.reason})`}
