@@ -1,0 +1,9 @@
+services:
+  slipsentry:
+    build: .
+    container_name: slipsentry-mcp
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8445:8445"

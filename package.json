@@ -1,0 +1,40 @@
+{
+  "name": "slipsentry-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "slipsentry-mcp": "./bin/slipsentry-mcp.mjs"
+  },
+  "scripts": {
+    "dev": "vite",
+    "dev:server": "node --env-file-if-exists=.env server.mjs",
+    "dev:web": "vite",
+    "mcp:stdio": "node --env-file-if-exists=.env bin/slipsentry-mcp.mjs",
+    "build": "tsc --noEmit && vite build",
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "check": "node --check server.mjs bin/slipsentry-mcp.mjs lib/coingecko.mjs lib/solana.mjs lib/policy.mjs lib/mcp.mjs lib/solanaAgentAdapter.mjs && tsc --noEmit && vite build",
+    "test": "node --env-file-if-exists=.env --test test/slipsentry.test.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.19.12",
+    "@radix-ui/react-dialog": "^1.1.14",
+    "hono": "^4.12.14",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "sonner": "^2.0.5"
+  },
+  "devDependencies": {
+    "@fontsource/inter": "^5.2.6",
+    "@fontsource/jetbrains-mono": "^5.2.6",
+    "@tailwindcss/vite": "^4.1.11",
+    "@types/node": "^22.15.30",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^4.6.0",
+    "tailwindcss": "^4.1.11",
+    "typescript": "^5.8.3",
+    "vite": "^6.4.6"
+  }
+}
