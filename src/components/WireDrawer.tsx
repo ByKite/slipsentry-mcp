@@ -68,6 +68,15 @@ export function WireDrawer({ open, onOpenChange, data, mcpEndpoint }: WireDrawer
     },
   )}'`;
 
+  const agentGateSnippet = `import { assertSafeBeforeSign } from './lib/solanaAgentAdapter.mjs';
+
+// Throws SLIPSENTRY_BLOCKED before signing if canSign !== true
+const receipt = await assertSafeBeforeSign({
+  outputMint: '${data?.audit.token.mint || 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm'}',
+  amountUsd: ${data?.audit.receipt.payload.amountUsd || 1000},
+  mcpUrl: '${mcpEndpoint}',
+});`;
+
   async function copyText(label: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -189,7 +198,7 @@ export function WireDrawer({ open, onOpenChange, data, mcpEndpoint }: WireDrawer
                     )}
                     <span>
                       {activeVerify.valid && activeVerify.authorizedToSign
-                        ? 'VERIFIED · ALLOW (valid HMAC & 5m TTL · verify expected intent on signer)'
+                        ? 'HMAC VALID · Policy Verdict ALLOW (signer must bind expected intent & policyHash)'
                         : activeVerify.valid
                           ? `HMAC VALID · ${activeVerify.verdict} (authentic receipt — DO NOT SIGN)`
                           : `REJECTED (${activeVerify.reason})`}
@@ -217,6 +226,26 @@ export function WireDrawer({ open, onOpenChange, data, mcpEndpoint }: WireDrawer
               </div>
               <pre className="m-0 whitespace-pre-wrap break-all rounded-md border border-[#e4e4e7] bg-[#fafafa] p-3 font-mono-num text-[11px] text-[#09090b]">
                 {curlSnippet}
+              </pre>
+            </section>
+
+            {/* Autonomous Agent Pre-Sign Gate */}
+            <section>
+              <div className="mb-1.5 flex items-center justify-between text-[12px]">
+                <span className="font-medium text-[#09090b]">
+                  Autonomous Pre-Sign Gate (or run <code className="font-mono-num">npm run demo:agent</code>)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyText('Agent pre-sign snippet', agentGateSnippet)}
+                  className="pressable inline-flex items-center gap-1 rounded border border-[#e4e4e7] bg-[#ffffff] px-2 py-0.5 text-[11px] font-medium text-[#09090b] hover:bg-[#f4f4f5]"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre className="m-0 overflow-x-auto rounded-md border border-[#e4e4e7] bg-[#fafafa] p-3 font-mono-num text-[11px] text-[#09090b]">
+                {agentGateSnippet}
               </pre>
             </section>
 

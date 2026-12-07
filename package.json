@@ -1,6 +1,6 @@
 {
   "name": "slipsentry-mcp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "bin": {
@@ -11,9 +11,10 @@
     "dev:server": "node --env-file-if-exists=.env server.mjs",
     "dev:web": "vite",
     "mcp:stdio": "node --env-file-if-exists=.env bin/slipsentry-mcp.mjs",
+    "demo:agent": "node --env-file-if-exists=.env bin/demo-autonomous-agent.mjs",
     "build": "tsc --noEmit && vite build",
     "start": "node --env-file-if-exists=.env server.mjs",
-    "check": "node --check server.mjs bin/slipsentry-mcp.mjs lib/coingecko.mjs lib/solana.mjs lib/policy.mjs lib/mcp.mjs lib/solanaAgentAdapter.mjs && tsc --noEmit && vite build",
+    "check": "node --check server.mjs bin/slipsentry-mcp.mjs bin/demo-autonomous-agent.mjs lib/coingecko.mjs lib/solana.mjs lib/policy.mjs lib/mcp.mjs lib/solanaAgentAdapter.mjs && tsc --noEmit && vite build",
     "test": "node --env-file-if-exists=.env --test test/slipsentry.test.mjs"
   },
   "dependencies": {

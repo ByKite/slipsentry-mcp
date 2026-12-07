@@ -55,6 +55,7 @@ const FALLBACK_PRESETS: PresetScenario[] = [
 
 const DEFAULT_POLICY: PolicyConfig = {
   maxPriceImpactBps: 150,
+  maxReferencePriceGapBps: 300,
   minPoolLiquidityUsd: 250000,
   maxOrderToDepthPct: 2.0,
   maxTop10HolderPct: 60.0,
@@ -294,13 +295,24 @@ export function App() {
 
           {/* Optional Expandable Policy Threshold Bar */}
           {policyOpen && (
-            <div className="grid grid-cols-2 gap-3 border-b border-[#e4e4e7] bg-[#ffffff] px-4 py-3 text-[12px] sm:grid-cols-6">
+            <div className="grid grid-cols-2 gap-3 border-b border-[#e4e4e7] bg-[#ffffff] px-4 py-3 text-[12px] sm:grid-cols-7">
               <label className="block">
                 <span className="text-[11px] text-[#71717a]">Max Impact (bps)</span>
                 <input
                   type="number"
                   value={policy.maxPriceImpactBps}
                   onChange={(e) => setPolicy({ ...policy, maxPriceImpactBps: Number(e.target.value) })}
+                  className="mt-1 w-full rounded border border-[#d4d4d8] px-2 py-1 font-mono-num text-[12px]"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-[#71717a]">Max CG Gap (bps)</span>
+                <input
+                  type="number"
+                  value={policy.maxReferencePriceGapBps}
+                  onChange={(e) =>
+                    setPolicy({ ...policy, maxReferencePriceGapBps: Number(e.target.value) })
+                  }
                   className="mt-1 w-full rounded border border-[#d4d4d8] px-2 py-1 font-mono-num text-[12px]"
                 />
               </label>
@@ -392,6 +404,9 @@ export function App() {
                   {audit.token.symbol}{' '}
                   <span className="text-[13px] font-normal text-[#71717a]">
                     · {audit.liquidity.priceImpactBps !== null ? `${audit.liquidity.priceImpactBps} bps` : 'n/a'} impact
+                    {audit.liquidity.priceGapBps !== null && audit.liquidity.priceGapBps !== undefined
+                      ? ` · ${audit.liquidity.priceGapBps >= 0 ? '+' : ''}${audit.liquidity.priceGapBps} bps vs CG`
+                      : ''}
                   </span>
                 </div>
                 <div className="mt-0.5 font-mono-num text-[12px] text-[#71717a]">

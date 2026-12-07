@@ -1,18 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fetchSolanaTokenAuditBundle } from '../lib/coingecko.mjs';
 import {
   DEFAULT_POLICY,
   evaluateTradePolicy,
   getPolicyHash,
   normalizeOrderUsd,
+  normalizePolicy,
+  signPolicyReceipt,
   validateSolanaMint,
   verifyPolicyReceipt,
 } from '../lib/policy.mjs';
 import { handleJsonRpcMessage } from '../lib/mcp.mjs';
-import { SOL_MINT } from '../lib/solana.mjs';
+import { SOL_MINT, USDC_MINT } from '../lib/solana.mjs';
 import { assertSafeBeforeSign, getSlipSentryAgentTools } from '../lib/solanaAgentAdapter.mjs';
 import { createApp } from '../server.mjs';
 
@@ -31,6 +36,81 @@ test('validateSolanaMint and normalizeOrderUsd reject malformed, out-of-range, o
   assert.equal(normalizeOrderUsd(-10), null);
   assert.equal(normalizeOrderUsd(10_000_001), null);
   assert.equal(normalizeOrderUsd(1.1234567), null);
+});
+
+test('CoinGecko uses the target side of pool prices and finds a case-insensitive spot price with proof', async (t) => {
+  const pricePath = `/onchain/simple/networks/solana/token_price/${SOL_MINT}`;
+  const poolsPath = `/onchain/networks/solana/tokens/${SOL_MINT}/pools`;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const pathname = new URL(url).pathname;
+    if (pathname.endsWith(pricePath)) {
+      return Response.json({ data: { attributes: { token_prices: { [SOL_MINT.toLowerCase()]: '94.5' } } } });
+    }
+    if (pathname.endsWith(poolsPath)) {
+      const target = { data: { id: `solana_${SOL_MINT}` } };
+      const other = { data: { id: `solana_${USDC_MINT}` } };
+      return Response.json({ data: [
+        {
+          attributes: { reserve_in_usd: '500000', base_token_price_usd: '1', quote_token_price_usd: '94' },
+          relationships: { base_token: other, quote_token: target },
+        },
+        {
+          attributes: { reserve_in_usd: '300000', base_token_price_usd: '93', quote_token_price_usd: '1' },
+          relationships: { base_token: target, quote_token: other },
+        },
+      ] });
+    }
+    return Response.json({ data: { attributes: {} } });
+  });
+  const bundle = await fetchSolanaTokenAuditBundle(SOL_MINT, { forceRefresh: true });
+  assert.deepEqual(bundle.pools.map((pool) => pool.priceUsd), [94, 93]);
+  assert.equal(bundle.simplePriceUsd, 94.5);
+  assert.ok(bundle.proofs.some((proof) => proof.endpoint === pricePath && proof.status === 200));
+});
+
+test('execution price gap blocks a dislocated route but preserves a resize estimate for order impact', () => {
+  const bundle = {
+    simplePriceUsd: 1,
+    info: { decimals: 9, gtScore: 80, honeypotStatus: 'clean', top10DistributionPct: 35 },
+    pools: [{ name: 'WIF/USDC', reserveUsd: 2_000_000, priceUsd: 1.05 }],
+  };
+  const evaluate = (amountUsd, priceImpactBps, outAmountRaw) => evaluateTradePolicy({
+    outputMint: WIF_MINT,
+    amountUsd,
+    cgBundle: bundle,
+    solanaMint: { exists: true, isMintAccount: true, decimals: 6 },
+    jupiterQuote: { available: true, priceImpactBps, outAmountRaw, routeHops: 1 },
+  });
+  assert.equal(normalizePolicy({ maxReferencePriceGapBps: 25.8 }).maxReferencePriceGapBps, 26);
+  assert.equal(normalizePolicy({ maxReferencePriceGapBps: 1 }).maxReferencePriceGapBps, 25);
+  assert.equal(normalizePolicy({ maxReferencePriceGapBps: 6000 }).maxReferencePriceGapBps, 5000);
+  assert.notEqual(getPolicyHash({ maxReferencePriceGapBps: 500 }), getPolicyHash());
+
+  const dislocated = evaluate(1_050, 0, '1000000000');
+  assert.equal(dislocated.verdict, 'BLOCK');
+  assert.deepEqual(dislocated.reasonCodes, ['COINGECKO_PRICE_GAP_EXCEEDED']);
+  assert.equal(dislocated.maxSafeOrderUsd, 0);
+  assert.equal(dislocated.token.priceUsd, 1);
+  assert.equal(dislocated.liquidity.referencePriceUsd, 1);
+  assert.equal(dislocated.liquidity.executionPriceUsd, 1.05);
+  assert.equal(dislocated.liquidity.priceGapBps, 500);
+  assert.equal(dislocated.rules.length, 6);
+  assert.equal(dislocated.rules[3].observed, '0 bps · +500 bps vs CG');
+  assert.equal(dislocated.rules[3].threshold, '<= 150 bps · <= +300 bps gap');
+  assert.match(dislocated.rules[3].source, /\+ CG Spot/);
+  assert.match(dislocated.rules[3].detail, /Execution price \$1\.05.*CoinGecko spot \$1\.0/);
+
+  const oversized = evaluate(100_000, 500, '95000000000');
+  assert.equal(oversized.verdict, 'BLOCK');
+  assert.deepEqual(oversized.reasonCodes, [
+    'ORDER_EXCEEDS_POOL_DEPTH', 'PRICE_IMPACT_EXCEEDED', 'COINGECKO_PRICE_GAP_EXCEEDED',
+  ]);
+  assert.equal(oversized.maxSafeOrderUsd, 30_000);
+  assert.equal(evaluate(1_030, 0, '1000000000').verdict, 'ALLOW');
+  const belowSpot = evaluate(990, 0, '1000000000');
+  assert.equal(belowSpot.verdict, 'ALLOW');
+  assert.equal(belowSpot.rules[3].observed, '0 bps · -100 bps vs CG');
+  assert.equal(evaluate(1_000, 0, '0').liquidity.priceGapBps, null);
 });
 
 test('evaluateTradePolicy separates receipt integrity from signing authorization, handles tri-state honeypot, stale age cap, and unrounded depth ratio', () => {
@@ -145,7 +225,7 @@ test('evaluateTradePolicy separates receipt integrity from signing authorization
       proofs: [
         {
           provider: 'CoinGecko API',
-          endpoint: '/onchain/networks/solana/tokens/x/pools',
+          endpoint: '/onchain/simple/networks/solana/token_price/x',
           status: 200,
           cached: true,
           staleFallback: true,
@@ -188,8 +268,9 @@ test('MCP 2025-03-26 Streamable HTTP transport enforces GET 405, discovery on /a
   const infoRes = await app.request('/api/mcp-info');
   assert.equal(infoRes.status, 200);
   const infoJson = await infoRes.json();
-  assert.equal(infoJson.serverInfo.version, '1.1.0');
+  assert.equal(infoJson.serverInfo.version, '1.2.0');
   assert.equal(infoJson.tools.length, 4);
+  assert.equal(infoJson.tools[0].inputSchema.properties.policy.properties.maxReferencePriceGapBps.default, 300);
 
   // Notification-only JSON-RPC batch returns empty 202 Accepted
   const batchNotif = await app.request('/mcp', {
@@ -279,6 +360,81 @@ test('stdio MCP server CLI handles tools/list and tools/call (verify_policy_rece
   assert.equal(replies[1].result.structuredContent.authorizedToSign, false);
 });
 
+test('remote MCP adapter verifies independent intent, rejects mismatched receipts and stops blocked orders', async (t) => {
+  const calls = [];
+  const policy = { maxReferencePriceGapBps: 375 };
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const rpc = JSON.parse(body);
+    calls.push({ method: req.method, path: req.url, rpc });
+    let result;
+    if (rpc.params.name === 'audit_solana_trade') {
+      const { inputMint, outputMint, amountUsd } = rpc.params.arguments;
+      const canSign = outputMint !== TRUMP_MINT;
+      const verdict = canSign ? 'ALLOW' : 'BLOCK';
+      result = { structuredContent: canSign ? {
+        verdict,
+        canSign,
+        receipt: signPolicyReceipt({
+          verdict, inputMint, outputMint, amountUsd: amountUsd === 1_001 ? 1_000 : amountUsd,
+          chain: 'solana-mainnet',
+          policyHash: getPolicyHash(rpc.params.arguments.policy),
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }),
+      } : {
+        verdict, canSign, reasonCodes: ['TOP10_CONCENTRATION_EXCEEDED'], maxSafeOrderUsd: 0,
+      } };
+    } else if (rpc.params.name === 'verify_policy_receipt') {
+      // An affirmative verification result cannot override the caller's local intent check.
+      result = { structuredContent: { valid: true, authorizedToSign: true } };
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end(`data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/message' })}\n\n` +
+        `data: ${JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result })}\n\n`);
+      return;
+    } else {
+      result = { structuredContent: { mint: rpc.params.arguments.mint } };
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
+  });
+  t.after(() => server.close());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const mcpUrl = `http://127.0.0.1:${server.address().port}/mcp`;
+
+  const receipt = await assertSafeBeforeSign({ outputMint: WIF_MINT, amountUsd: 1_000, policy, mcpUrl });
+  assert.equal(receipt.payload.verdict, 'ALLOW');
+  assert.equal(calls[1].rpc.params.name, 'verify_policy_receipt');
+  assert.deepEqual(calls[1].rpc.params.arguments, {
+    receipt,
+    expected: {
+      expectedPolicyHash: getPolicyHash(policy),
+      expectedChain: 'solana-mainnet',
+      expectedInputMint: USDC_MINT,
+      expectedOutputMint: WIF_MINT,
+      expectedAmountUsd: 1_000,
+    },
+  });
+
+  await assert.rejects(
+    assertSafeBeforeSign({ outputMint: WIF_MINT, amountUsd: 1_001, policy, mcpUrl }),
+    { code: 'SLIPSENTRY_RECEIPT_REJECTED', message: /TRADE_INTENT_MISMATCH/ },
+  );
+  assert.equal(calls[3].rpc.params.arguments.expected.expectedAmountUsd, 1_001);
+  await assert.rejects(
+    assertSafeBeforeSign({ outputMint: TRUMP_MINT, amountUsd: 2_000, mcpUrl }),
+    (err) => err.code === 'SLIPSENTRY_BLOCKED' && err.audit.reasonCodes.includes('TOP10_CONCENTRATION_EXCEEDED'),
+  );
+  assert.deepEqual(calls.map(({ rpc }) => rpc.params.name), [
+    'audit_solana_trade', 'verify_policy_receipt', 'audit_solana_trade', 'verify_policy_receipt', 'audit_solana_trade',
+  ]);
+  const tokenTool = getSlipSentryAgentTools({ mcpUrl }).find((tool) => tool.name === 'check_token_safety');
+  assert.deepEqual(await tokenTool.execute({ mint: WIF_MINT }), { mint: WIF_MINT });
+  assert.ok(calls.every(({ method, path, rpc }) => method === 'POST' && path === '/mcp' &&
+    rpc.jsonrpc === '2.0' && rpc.method === 'tools/call'));
+});
+
 test('Live integration: HTTP /mcp and Solana Agent Kit assertSafeBeforeSign gate WIF ($1k ALLOW vs $100k BLOCK) & TRUMP (whale BLOCK)', async () => {
   const app = createApp();
 
@@ -286,7 +442,7 @@ test('Live integration: HTTP /mcp and Solana Agent Kit assertSafeBeforeSign gate
   assert.equal(healthRes.status, 200);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '1.1.0');
+  assert.equal(health.version, '1.2.0');
 
   // Live MCP Streamable HTTP tools/call: Safe $1k WIF -> ALLOW + authorizedToSign true
   const safeMcpRes = await app.request('/mcp', {
@@ -307,6 +463,20 @@ test('Live integration: HTTP /mcp and Solana Agent Kit assertSafeBeforeSign gate
   const safeAudit = safeRpc.result.structuredContent;
   assert.equal(safeAudit.verdict, 'ALLOW');
   assert.equal(safeAudit.canSign, true);
+  assert.ok(safeAudit.liquidity.referencePriceUsd > 0);
+  assert.ok(safeAudit.liquidity.executionPriceUsd > 0);
+  assert.ok(Number.isInteger(safeAudit.liquidity.priceGapBps));
+
+  const depthRpc = await handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 'live-depth',
+    method: 'tools/call',
+    params: { name: 'verify_pool_depth_and_impact', arguments: { mint: WIF_MINT, amountUsd: 1000 } },
+  });
+  const depth = depthRpc.result.structuredContent;
+  assert.equal(depth.referencePriceUsd, safeAudit.liquidity.referencePriceUsd);
+  assert.equal(depth.executionPriceUsd, safeAudit.liquidity.executionPriceUsd);
+  assert.equal(depth.priceGapBps, safeAudit.liquidity.priceGapBps);
 
   // Live Solana Agent Kit middleware: ALLOW returns verified receipt; BLOCK throws SLIPSENTRY_BLOCKED
   const allowedReceipt = await assertSafeBeforeSign({ outputMint: WIF_MINT, amountUsd: 1000 });

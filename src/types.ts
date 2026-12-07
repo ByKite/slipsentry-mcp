@@ -1,5 +1,6 @@
 export interface PolicyConfig {
   maxPriceImpactBps: number;
+  maxReferencePriceGapBps: number;
   minPoolLiquidityUsd: number;
   maxOrderToDepthPct: number;
   maxTop10HolderPct: number;
@@ -90,6 +91,9 @@ export interface TradeAuditResult {
     orderToDepthPct: number | null;
     priceImpactBps: number | null;
     priceImpactSource: string;
+    referencePriceUsd?: number | null;
+    executionPriceUsd?: number | null;
+    priceGapBps?: number | null;
     routeLabels: string[];
     recentTradesSummary: {
       poolAddress: string;
